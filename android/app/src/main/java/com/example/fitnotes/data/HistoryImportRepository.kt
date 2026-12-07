@@ -178,6 +178,7 @@ class HistoryImportRepository(private val db: FitDatabase) {
         require(comment.length <= 10000) { "Comment is too long." }
         BackupCodec.validateImported(listOf(source), listOf(workout.workout), listOf(record), emptyList())
         dao.insertSet(record)
+        record.id
     }
 
     suspend fun saveMeasurement(oldId: String?, name: String, value: String, unit: String, unitName: String,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +46,7 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
     var swapping by rememberSaveable { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
     var selectedSet by remember { mutableStateOf<NotebookSet?>(null) }
+    var deletingSet by remember { mutableStateOf<NotebookSet?>(null) }
     var extra by remember { mutableStateOf(false) }
     var extraWeight by rememberSaveable { mutableStateOf<String?>(null) }
     var extraReps by rememberSaveable { mutableStateOf<String?>(null) }
@@ -55,7 +57,12 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
     val run=runs.firstOrNull{it.run.workoutId==session.local?.workout?.id}
     val targets=run?.exercises?.firstOrNull{it.entry.id==exercise.entryId}
     val entryNote=targets?.entry?.planNote ?: session.local?.entries?.firstOrNull{it.entry.id==exercise.entryId}?.entry?.planNote.orEmpty()
-    val pending=targets?.let{pendingTargets(it,exercise.sets.mapNotNull{set->set.local})}.orEmpty()
+    val allPreviews by model.loggerPreviews.collectAsState()
+    val previews = allPreviews.values.filter { it.sessionKey == session.key && it.exerciseKey == exercise.key }
+    val rows = loggerRows(exercise.sets, previews)
+    val savingKeys = previews.filter { it.isVisible(exercise.sets) }.map { it.displayKey }.toSet()
+    val addingSet = previews.any { it.previousKey == null && it.row.local?.targetId == null }
+    val pending=targets?.let{pendingTargets(it,rows.mapNotNull{set->set.local})}.orEmpty()
     var currentId by rememberSaveable { mutableStateOf(pending.firstOrNull()?.id) }
     var focusId by remember { mutableStateOf<Long?>(null) }
 
@@ -120,31 +127,40 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
             val tableWidth=maxWidth
             Box(Modifier.width(tableWidth)) {
                 LazyColumn(Modifier.fillMaxSize().testTag("logger-list"),state=listState,contentPadding=PaddingValues(16.dp)) {
-                    if(targets!=null || exercise.sets.isNotEmpty()) item { Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(targets!=null || rows.isNotEmpty()) item { Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text("Set",Modifier.width(48.dp),style=MaterialTheme.typography.labelMedium)
                         Text(loadLabel,Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
                         Text("Reps",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium);Spacer(Modifier.width(48.dp))
                     } }
                     targets?.let{planned->items(planned.ordered,key={"target:${it.id}"}) { target ->
                         val index=planned.ordered.indexOf(target)
-                        val result=exercise.sets.firstOrNull{it.local?.targetId==target.id}
-                        if(result!=null)LoggerResultRow(result,index+1,editable){selectedSet=result}
+                        val result=rows.firstOrNull{it.local?.targetId==target.id}
+                        if(result!=null) LoggerResultRow(result,index+1,editable,!busy,result.key in savingKeys,
+                            onEdit={selectedSet=result},onDelete={deletingSet=result})
                         else PendingSetRow(target,index+1,currentId==target.id,focusId==target.id,busy,!editable,
                             onSelect={currentId=target.id},onSkip={model.skipTarget(target.id,!target.skipped)},onApply={value->model.applyRemainingWeight(exercise.entryId!!,value)},onComplete={weight,reps->
-                                model.completeTarget(target.id,weight,reps,"",target.loadMode, done = {
-                                    val next=pending.firstOrNull{it.id!=target.id};currentId=next?.id;focusId=next?.id
-                                    if(next!=null)scope.launch{listState.animateScrollToItem(planned.ordered.indexOf(next)+1)}
-                                    val global=run?.let{plannedSequence(it)}?.firstOrNull{t->t.id!=target.id && !t.skipped && session.local!!.entries.flatMap{it.sets}.none{it.targetId==t.id}}
-                                    if(global!=null && global.entryId!=exercise.entryId && (next==null || planned.entry.supersetGroup.isNotBlank()))session.exercises.firstOrNull{it.entryId==global.entryId}?.let{onSwitch(it.key)}
-                                })
+                                model.completeLoggerTarget(session.key,exercise.key,target,weight,reps) {
+                                    scope.launch {
+                                        val next=pending.firstOrNull{it.id!=target.id};currentId=next?.id;focusId=next?.id
+                                        val global=run?.let{plannedSequence(it)}?.firstOrNull{t->t.id!=target.id && !t.skipped && session.local!!.entries.flatMap{it.sets}.none{it.targetId==t.id}}
+                                        if(global!=null && global.entryId!=exercise.entryId && (next==null || planned.entry.supersetGroup.isNotBlank()))session.exercises.firstOrNull{it.entryId==global.entryId}?.let{onSwitch(it.key)}
+                                        else if(next!=null)listState.animateScrollToItem(planned.ordered.indexOf(next)+1)
+                                    }
+                                }
                             });HorizontalDivider()
                     } }
-                    val recorded=if(targets==null)exercise.sets else exercise.sets.filter{it.local?.targetId==null}
-                    items(recorded,key={it.key}) { set -> LoggerResultRow(set,(targets?.ordered?.size ?: 0)+recorded.indexOf(set)+1,editable){selectedSet=set};HorizontalDivider() }
+                    val recorded=if(targets==null) rows else rows.filter{it.local?.targetId==null}
+                    items(recorded,key={it.key}) { set ->
+                        LoggerResultRow(set,(targets?.ordered?.size ?: 0)+recorded.indexOf(set)+1,editable,!busy,set.key in savingKeys,
+                            onEdit={selectedSet=set},onDelete={deletingSet=set})
+                        HorizontalDivider()
+                    }
                     if(editable)item(key="set-entry") {
                         if(targets==null && exercise.entryId!=null && session.activity=="strength" && exercise.sets.none{it.cardio}) {
-                            QuickSetEntry(exercise,session.key,model,busy,setEntrySuggestion(exercise,emptyList(),previous.firstOrNull()?.second),options={weight,reps->extraWeight=weight;extraReps=reps;extra=true})
-                        } else TextButton(onClick={extra=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=!busy){Text("Add set")}
+                            QuickSetEntry(exercise,session,model,busy,addingSet,
+                                setEntrySuggestion(exercise.copy(sets=rows),emptyList(),previous.firstOrNull()?.second),
+                                options={weight,reps->extraWeight=weight;extraReps=reps;extra=true})
+                        } else TextButton(onClick={extra=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=!busy&&!addingSet){Text("Add set")}
                     }
                 }
             }
@@ -152,7 +168,16 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
 
     }
     val suggestion=setEntrySuggestion(exercise,targets?.ordered.orEmpty(),previous.firstOrNull()?.second)
-    if(selectedSet!=null || extra)SetEditDialog(selectedSet,exercise,session,model,busy,targets!=null,suggestion.mode,extraWeight ?: suggestion.weight,extraReps ?: suggestion.reps,{selectedSet=null;extra=false;extraWeight=null;extraReps=null})
+    if(selectedSet!=null || extra)SetEditDialog(selectedSet,exercise,session,model,busy,targets!=null,suggestion.mode,
+        extraWeight ?: suggestion.weight,extraReps ?: suggestion.reps,
+        onDelete={set->selectedSet=null;deletingSet=set},
+        onClose={selectedSet=null;extra=false;extraWeight=null;extraReps=null})
+    deletingSet?.let { set ->
+        NotebookConfirm("Delete set?","You can undo this after deleting.","Delete",busy,{deletingSet=null}) {
+            if (set.local != null) model.deleteSet(set.local.id) { deletingSet=null }
+            else set.imported?.let { model.deleteImportedRecord(it.id) { deletingSet=null } }
+        }
+    }
     if(manualRest && session.local!=null) {
         var seconds by rememberSaveable{mutableStateOf("90")}
         AlertDialog(onDismissRequest={manualRest=false},title={Text("Rest timer")},text={OutlinedTextField(seconds,{seconds=it},label={Text("Seconds")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))},confirmButton={TextButton(onClick={model.startRest(session.local.workout.id,seconds.toInt());manualRest=false},enabled=seconds.toIntOrNull() in 1..7200){Text("Start")}},dismissButton={TextButton(onClick={manualRest=false}){Text("Cancel")}})
@@ -163,10 +188,10 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
 
 /** Draft values stay in the logger's existing per-exercise SaveableStateProvider. */
 @Composable
-private fun QuickSetEntry(exercise:NotebookExercise,sessionKey:String,model:FitNotesViewModel,busy:Boolean,suggestion:SetEntrySuggestion,options:(String,String)->Unit) {
-    var weightDraft by rememberSaveable(sessionKey,exercise.key){mutableStateOf<String?>(null)}
+private fun QuickSetEntry(exercise:NotebookExercise,session:NotebookSession,model:FitNotesViewModel,busy:Boolean,saving:Boolean,suggestion:SetEntrySuggestion,options:(String,String)->Unit) {
+    var weightDraft by rememberSaveable(session.key,exercise.key){mutableStateOf<String?>(null)}
     val weight=weightDraft ?: suggestion.weight
-    var repsDraft by rememberSaveable(sessionKey,exercise.key){mutableStateOf<String?>(null)}
+    var repsDraft by rememberSaveable(session.key,exercise.key){mutableStateOf<String?>(null)}
     val reps=repsDraft ?: suggestion.reps
     val mode=suggestion.mode
     val focus=LocalFocusManager.current
@@ -174,9 +199,10 @@ private fun QuickSetEntry(exercise:NotebookExercise,sessionKey:String,model:FitN
     val actualWeight=if(mode==LoadMode.REPS_ONLY)"" else weight
     val valid=runCatching { InputRules.parseSet(if(actualWeight.isBlank())"0" else actualWeight,reps) }.isSuccess
     fun complete() {
-        if(!busy && valid) model.logStrength(exercise.entryId!!,actualWeight,reps,null,"",{
+        if (!busy && !saving && valid &&
+            model.saveLoggerSet(session,exercise,null,actualWeight,reps,mode,"","km","","",cardio=false)) {
             weightDraft=null;repsDraft=null;focus.clearFocus();keyboard?.hide()
-        },loadMode=mode)
+        }
     }
     Column(Modifier.fillMaxWidth().padding(top=12.dp).testTag("quick-set-entry"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -188,18 +214,33 @@ private fun QuickSetEntry(exercise:NotebookExercise,sessionKey:String,model:FitN
                 keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number,imeAction=ImeAction.Done),
                 keyboardActions=KeyboardActions(onDone={complete()}),modifier=Modifier.weight(1f).testTag("quick-reps"))
         }
-        Button(onClick={complete()},enabled=!busy&&valid,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("quick-complete")){Text("Complete set")}
-        TextButton(onClick={options(weight,reps)},enabled=!busy,modifier=Modifier.heightIn(min=48.dp)){Text("Set options")}
+        Button(onClick={complete()},enabled=!busy&&!saving&&valid,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("quick-complete")){Text("Complete set")}
+        TextButton(onClick={options(weight,reps)},enabled=!busy&&!saving,modifier=Modifier.heightIn(min=48.dp)){Text("Set options")}
     }
 }
 
 @Composable
-private fun LoggerResultRow(set:NotebookSet,number:Int,editable:Boolean,onEdit:()->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=56.dp).testTag("saved-set:${set.key}").then(if(editable)Modifier.clickable(onClick=onEdit) else Modifier),verticalAlignment=Alignment.CenterVertically) {
-        Text(number.toString(),Modifier.width(48.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(if(set.cardio)set.distance?.let{weightText(it)+" "+set.unit}.orEmpty() else if(set.local?.loadMode==LoadMode.REPS_ONLY)"—" else if(set.local?.loadMode==LoadMode.BODYWEIGHT && (set.weight==null||set.weight==0.0))"Bodyweight" else set.weight?.let(::weightText).orEmpty(),Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
-        Text(if(set.cardio)set.seconds?.let{durationText(it)}.orEmpty() else set.reps?.toString().orEmpty(),Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
-        Text("✓",Modifier.width(48.dp),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleMedium)
+private fun LoggerResultRow(set:NotebookSet,number:Int,editable:Boolean,enabled:Boolean,saving:Boolean,
+    onEdit:()->Unit,onDelete:()->Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min=56.dp).testTag("saved-set:${set.key}").then(if(editable && !saving)Modifier.clickable(enabled=enabled,onClick=onEdit) else Modifier),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text(number.toString(),Modifier.width(48.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(set.cardio)set.distance?.let{weightText(it)+" "+set.unit}.orEmpty() else if(set.local?.loadMode==LoadMode.REPS_ONLY)"—" else if(set.local?.loadMode==LoadMode.BODYWEIGHT && (set.weight==null||set.weight==0.0))"Bodyweight" else set.weight?.let(::weightText).orEmpty(),Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
+            Text(if(set.cardio)set.seconds?.let(::durationText).orEmpty() else set.reps?.toString().orEmpty(),Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
+        }
+        if (saving) Box(Modifier.size(48.dp).semantics { contentDescription="Saving set $number" },contentAlignment=Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+        } else if (editable) Box {
+            IconButton(onClick={menu=true},enabled=enabled,modifier=Modifier.size(48.dp)) {
+                Icon(Icons.Filled.MoreVert,"Set $number actions")
+            }
+            DropdownMenu(menu,{menu=false}) {
+                MenuAction("Edit set"){menu=false;onEdit()}
+                MenuAction("Delete set"){menu=false;onDelete()}
+            }
+        } else Text("✓",Modifier.width(48.dp),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -237,7 +278,7 @@ private fun PendingSetRow(target:WorkoutSetTarget,number:Int,selected:Boolean,fo
 }
 
 @Composable
-private fun SetEditDialog(set:NotebookSet?,exercise:NotebookExercise,session:NotebookSession,model:FitNotesViewModel,busy:Boolean,hasPlan:Boolean,defaultMode:String,initialWeight:String,initialReps:String,onClose:()->Unit) {
+private fun SetEditDialog(set:NotebookSet?,exercise:NotebookExercise,session:NotebookSession,model:FitNotesViewModel,busy:Boolean,hasPlan:Boolean,defaultMode:String,initialWeight:String,initialReps:String,onDelete:(NotebookSet)->Unit,onClose:()->Unit) {
     var weight by rememberSaveable(set?.key){mutableStateOf(if(set==null)initialWeight else set.weight?.let(::weightText).orEmpty())}
     var reps by rememberSaveable(set?.key){mutableStateOf(if(set==null)initialReps else set.reps?.toString().orEmpty())}
     var mode by rememberSaveable(set?.key){mutableStateOf(set?.local?.loadMode ?: defaultMode)}
@@ -248,7 +289,6 @@ private fun SetEditDialog(set:NotebookSet?,exercise:NotebookExercise,session:Not
     var unit by rememberSaveable(set?.key){mutableStateOf(set?.unit ?: "km")}
     var settings by remember { mutableStateOf(false) }
     var showSetNote by rememberSaveable(set?.key){mutableStateOf(set?.comment?.isNotBlank()==true)}
-    var delete by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest=onClose,title={Text(if(set==null)"Add set" else "Edit set")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         if(!cardio) { OutlinedTextField(weight,{weight=it},label={Text(when(mode){LoadMode.BODYWEIGHT->"Added kg";LoadMode.ASSISTANCE->"Assistance kg";else->"kg"})},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth().testTag("edit-weight"));OutlinedTextField(reps,{reps=it},label={Text("Reps")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth().testTag("edit-reps")) }
@@ -256,16 +296,12 @@ private fun SetEditDialog(set:NotebookSet?,exercise:NotebookExercise,session:Not
         if(showSetNote) OutlinedTextField(note,{note=it.take(10000)},label={Text("Set note")},modifier=Modifier.fillMaxWidth(),maxLines=3)
         else TextButton(onClick={showSetNote=true}){Text("Add note")}
         TextButton(onClick={settings=!settings}){Text("Set options")}
-        if(settings) { if(session.local!=null)LoadModePicker(mode,{mode=it},!busy);if(set==null)TextButton(onClick={cardio=!cardio}){Text(if(cardio)"Strength" else "Distance / time")};if(hasPlan&&exercise.entryId!=null&&!cardio)TextButton(onClick={model.applyRemainingWeight(exercise.entryId,if(weight.isBlank())"" else "$weight kg")},enabled=!busy){Text("Apply weight to remaining sets")};if(set!=null)TextButton(onClick={delete=true}){Text("Delete set")} }
+        if(settings) { if(session.local!=null)LoadModePicker(mode,{mode=it},!busy);if(set==null)TextButton(onClick={cardio=!cardio}){Text(if(cardio)"Strength" else "Distance / time")};if(hasPlan&&exercise.entryId!=null&&!cardio)TextButton(onClick={model.applyRemainingWeight(exercise.entryId,if(weight.isBlank())"" else "$weight kg")},enabled=!busy){Text("Apply weight to remaining sets")} }
+        if (set!=null) TextButton(onClick={onDelete(set)},enabled=!busy) { Text("Delete set",color=MaterialTheme.colorScheme.error) }
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
     }},confirmButton={TextButton(onClick={
         try {
-            if(cardio){require(optionalNonNegative(distance)!=null||optionalNonNegative(seconds)!=null){"Enter distance or time."}}else InputRules.parseSet(if(weight.isBlank())"0" else weight,reps)
-            if(exercise.entryId!=null) {
-                if(cardio)model.logCardio(exercise.entryId,distance,unit,seconds,note,set?.local?.id,onClose)
-                else model.logStrength(exercise.entryId,weight,reps,set?.local?.id,note,onClose,loadMode=mode,isWarmUp=set?.local?.isWarmUp ?: false)
-            } else model.logImported(session.imported!!.workout.id,exercise.sourceName ?: exercise.name,exercise.category,set?.imported?.id,if(cardio)"" else weight,if(cardio)"" else reps,if(cardio)distance else "",unit,if(cardio)seconds else "",note,onClose)
+            if (model.saveLoggerSet(session,exercise,set,weight,reps,mode,distance,unit,seconds,note,cardio)) onClose()
         }catch(e:Exception){error=e.message}
     },enabled=!busy){Text(if(set==null)"Complete set" else "Save changes")}},dismissButton={TextButton(onClick=onClose,enabled=!busy){Text("Cancel")}})
-    if(delete&&set!=null)NotebookConfirm("Delete set?","This removes the saved set.","Delete",busy,{delete=false}){if(set.local!=null)model.deleteSet(set.local.id){delete=false;onClose()}else{model.deleteImportedRecord(set.imported!!.id);delete=false;onClose()}}
 }

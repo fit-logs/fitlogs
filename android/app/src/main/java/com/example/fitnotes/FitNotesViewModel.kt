@@ -6,11 +6,14 @@ import androidx.room.withTransaction
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fitnotes.data.*
+import com.example.fitnotes.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -298,6 +301,105 @@ class FitNotesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // Set writes share ordering with Finish, Delete and other user mutations,
+    // but do not enter the app-wide busy state while Room commits the result.
+    private val userWrites = Mutex()
+    private val loggerPreviewState = MutableStateFlow<Map<String, LoggerSavePreview>>(emptyMap())
+    internal val loggerPreviews = loggerPreviewState.asStateFlow()
+
+    private fun enqueueLoggerSet(token: String, preview: LoggerSavePreview, afterCommit: () -> Unit = {},
+        write: suspend () -> String): Boolean {
+        if (busy.value || token in loggerPreviewState.value) return false
+        val admittedAt = android.os.SystemClock.elapsedRealtime()
+        loggerPreviewState.update { it + (token to preview) }
+        viewModelScope.launch {
+            try {
+                val savedKey = userWrites.withLock { write() }
+                val committed = preview.copy(committedKey = savedKey)
+                loggerPreviewState.update { it + (token to committed) }
+                afterCommit()
+                // Room invalidation and the derived notebook snapshot can lag the
+                // commit. Keep the preview until that snapshot catches up.
+                withTimeoutOrNull(10_000) {
+                    notebook.first { projection ->
+                        val session = projection.editingSessions.firstOrNull { it.key == preview.sessionKey }
+                        val exercise = session?.exercises?.firstOrNull { it.key == preview.exerciseKey }
+                        exercise == null || committed.isObserved(exercise.sets)
+                    }
+                }
+                // A fast commit must not turn an ordinary double-tap into two sets.
+                if (preview.previousKey == null && preview.row.local?.targetId == null)
+                    delay((250L - (android.os.SystemClock.elapsedRealtime() - admittedAt)).coerceAtLeast(0L))
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                notices.send("Set not saved. " + (error.message ?: "Please try again."))
+            } finally {
+                loggerPreviewState.update { it - token }
+            }
+        }
+        return true
+    }
+
+    internal fun saveLoggerSet(session: NotebookSession, exercise: NotebookExercise, old: NotebookSet?,
+        weight: String, reps: String, mode: String, distance: String, unit: String, seconds: String,
+        comment: String, cardio: Boolean): Boolean {
+        val entryId = exercise.entryId
+        val row = when {
+            cardio -> cardioLoggerPreview(entryId, old, distance, unit, seconds, comment)
+            entryId != null -> strengthLoggerPreview(entryId, old, weight, reps, comment, mode)
+            else -> {
+                require(comment.length <= 10000) { "Comment is too long." }
+                val values = InputRules.parseSet(if (weight.isBlank()) "0" else weight, reps)
+                NotebookSet(old?.key ?: "pending-imported-set", values.weightKg.takeIf { weight.isNotBlank() },
+                    values.reps, null, null, null, comment)
+            }
+        }
+        val token = "${session.key}/${exercise.key}/${old?.key ?: "new"}"
+        return enqueueLoggerSet(token, LoggerSavePreview(session.key, exercise.key, row, old?.key,
+            baselineKeys = exercise.sets.mapTo(mutableSetOf()) { it.key })) {
+            if (entryId != null) {
+                val savedId = if (cardio) repository.saveCardio(entryId, distance, unit, seconds, comment, old?.local?.id)
+                else repository.saveSet(entryId, weight, reps, old?.local?.id, comment, loadMode = mode,
+                    isWarmUp = old?.local?.isWarmUp)
+                "set:$savedId"
+            } else {
+                val workoutId = requireNotNull(session.imported).workout.id
+                val recordId = old?.imported?.id
+                val storedWeight = if (cardio) "" else weight.trim().replace(',', '.')
+                val storedReps = if (cardio) "" else reps
+                val storedDistance = if (cardio) distance.trim().replace(',', '.') else ""
+                val storedSeconds = if (cardio) seconds.trim().replace(',', '.') else ""
+                if (recordId == null) importer.addRecord(workoutId, exercise.sourceName ?: exercise.name,
+                    exercise.category, storedWeight, storedReps, storedDistance, unit, storedSeconds, comment)
+                else {
+                    importer.updateRecord(recordId, storedWeight, storedReps, storedDistance, unit, storedSeconds, comment)
+                    recordId
+                }
+            }
+        }
+    }
+
+    internal fun completeLoggerTarget(sessionKey: String, exerciseKey: String, target: WorkoutSetTarget,
+        weight: String, reps: String, afterCommit: () -> Unit) {
+        if (!completionReady.value) return
+        try {
+            val row = strengthLoggerPreview(target.entryId, null, weight, reps, "", target.loadMode, target.id)
+            enqueueLoggerSet("target:${target.id}", LoggerSavePreview(sessionKey, exerciseKey, row), afterCommit) {
+                val created = training.complete(target.id, weight, reps, "", target.loadMode)
+                val id = requireNotNull(database.trainingDao().result(target.id)) { "Set could not be read." }.id
+                if (created) try {
+                    restController.afterCompletion(target.id)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    notices.trySend("Set saved, but the rest timer couldn’t start.")
+                }
+                "set:$id"
+            }
+        } catch (error: IllegalArgumentException) {
+            notices.trySend(error.message ?: "Check the set values.")
+        }
+    }
+
     private fun change(success: String?, done: () -> Unit = {}, register: ((kotlinx.coroutines.Job) -> Unit)? = null,
         failure: ((String) -> Unit)? = null, block: suspend () -> Unit) {
         if (busy.value) return
@@ -307,7 +409,7 @@ class FitNotesViewModel(application: Application) : AndroidViewModel(application
         busy.value = true
         val job = viewModelScope.launch {
             try {
-                block()
+                userWrites.withLock { block() }
                 done()
                 if (success != null) notices.send(success)
             } catch (error: Exception) {
@@ -594,7 +696,7 @@ class FitNotesViewModel(application: Application) : AndroidViewModel(application
     fun editImportedRecord(id: String, weight: String, reps: String, distance: String, unit: String?, seconds: String, comment: String, done: () -> Unit) =
         change("Record saved.", done) { importer.updateRecord(id, weight, reps, distance, unit, seconds, comment) }
     fun duplicateImportedRecord(id: String) = change("Record duplicated.") { importer.duplicateRecord(id) }
-    fun deleteImportedRecord(id: String) = change(null) { deletedNotices.send(DeletedSetUndo(imported=importer.deleteRecord(id))) }
+    fun deleteImportedRecord(id: String, done: () -> Unit = {}) = change(null, done) { deletedNotices.send(DeletedSetUndo(imported=importer.deleteRecord(id))) }
     fun deleteImportedWorkout(id: String, done: () -> Unit) = change("Imported workout deleted.", done) { importer.deleteImportedWorkout(id); retainDeletedRunDecisions(database) }
     fun saveImportedNotes(id: String, notes: String) = change("Notes saved.") { importer.saveNotes(id, notes) }
 

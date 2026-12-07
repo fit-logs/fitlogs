@@ -5,9 +5,13 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import androidx.room.withTransaction
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.fitnotes.data.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assume.assumeTrue
@@ -114,6 +118,44 @@ class UiAuditCaptureTest {
         ui.onNodeWithText("Add 1 exercise",substring=false).performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithTag("quick-set-entry").fetchSemanticsNodes().isNotEmpty() }
     }
+    @Test fun editAppearsWhileDatabaseIsBusyAndRowMenuDeletesWithUndo() = runBlocking {
+        restore(true)
+        openLogger()
+        ui.onNodeWithTag("quick-weight").performTextReplacement("60")
+        ui.onNodeWithTag("quick-reps").performTextReplacement("8")
+        Espresso.closeSoftKeyboard()
+        ui.onNodeWithTag("quick-complete").performClick()
+        ui.waitUntil(15000) { model.loggerPreviews.value.isEmpty() && model.data.value.active?.entries?.single()?.sets?.size == 1 }
+        val set = model.data.value.active!!.entries.single().sets.single()
+        val row = "saved-set:set:${set.id}"
+        ui.onNodeWithTag("logger-list").performScrollToNode(hasTestTag(row))
+        ui.onNodeWithTag(row).performClick()
+        ui.onNodeWithTag("edit-reps").performTextReplacement("11")
+        Espresso.closeSoftKeyboard()
+
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val held = launch(Dispatchers.IO) { db.withTransaction { entered.complete(Unit); release.await() } }
+        try {
+            entered.await()
+            ui.onNodeWithText("Save changes").performClick()
+            ui.onNodeWithText("Edit set").assertDoesNotExist()
+            ui.onNodeWithTag(row).assertTextContains("11")
+            Assert.assertFalse(model.busy.value)
+            Assert.assertEquals(8, model.data.value.active!!.entries.single().sets.single().reps)
+        } finally { release.complete(Unit); held.join() }
+        ui.waitUntil(15000) { model.loggerPreviews.value.isEmpty() }
+        Assert.assertEquals(11, db.dao().set(set.id)?.reps)
+
+        ui.onNodeWithContentDescription("Set 1 actions").performClick()
+        ui.onNodeWithText("Delete set").performClick()
+        ui.onNodeWithText("Delete").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() && !model.busy.value }
+        Assert.assertNull(db.dao().set(set.id))
+        ui.onNodeWithText("Undo").performClick()
+        ui.waitUntil(15000) { !model.busy.value && runBlocking { db.dao().set(set.id)?.reps == 11 } }
+    }
+
     @Test fun startLogThreeSetsEditAndRetainDraftAcrossRecreation() {
         restore(true);openLogger()
         ui.onNodeWithTag("quick-complete").assertHeightIsAtLeast(48.dp).assertIsNotEnabled()
@@ -127,7 +169,7 @@ class UiAuditCaptureTest {
             // Repeated taps during a single pending write must not create another set.
             if(index==0) ui.onNodeWithTag("quick-complete").performTouchInput { doubleClick() }
             else ui.onNodeWithTag("quick-complete").performClick()
-            ui.waitUntil(15000) { !model.busy.value && model.data.value.active?.entries?.single()?.sets?.size==index+1 }
+            ui.waitUntil(15000) { model.loggerPreviews.value.isEmpty() && model.data.value.active?.entries?.single()?.sets?.size==index+1 }
             ui.onNodeWithTag("quick-weight").assertTextContains("60",substring=false)
             ui.onNodeWithTag("quick-reps").assertTextContains("8",substring=false)
         }
