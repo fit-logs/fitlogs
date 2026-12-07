@@ -221,8 +221,10 @@ class WorkoutRepository(val database: FitDatabase, private val restClock: RestCl
             position = position, distance = dist, distanceUnit = if (dist == null) null else unit, durationSeconds = duration, comment = comment))
     }
 
-    private suspend fun FitDao.insertOrUpdateCardio(old: WorkoutSet?, value: WorkoutSet) {
-        if (old == null) insertSet(value) else updateSet(value)
+    private suspend fun FitDao.insertOrUpdateCardio(old: WorkoutSet?, value: WorkoutSet): Long {
+        if (old == null) return insertSet(value)
+        updateSet(value)
+        return old.id
     }
 
     suspend fun deleteSet(id: Long) = database.withTransaction {

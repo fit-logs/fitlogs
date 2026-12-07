@@ -28,9 +28,8 @@ import com.example.fitnotes.ui.theme.LocalAppearance
 
 @Composable
 fun ExercisePicker(exercises: List<Exercise>, added: Set<Long>, recent: List<String>, categories: Map<String, String>, busy: Boolean,
-    onCancel: () -> Unit, onSelect: (List<Long>) -> Unit, onCreate: (String) -> Unit, singleSelection: Boolean = false, aliases: List<ExerciseAlias> = emptyList(), allowCreation: Boolean = true, title: String? = null, actionLabel: String? = null, description: String? = null) {
+    onCancel: () -> Unit, onSelect: (List<Long>) -> Unit, onCreate: (String) -> Unit, singleSelection: Boolean = false, aliases: List<ExerciseAlias> = emptyList(), allowCreation: Boolean = true, title: String? = null, actionLabel: String? = null, description: String? = null, workoutTitle: String? = null) {
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(if (singleSelection || recent.none { key -> exercises.any { it.nameKey == key && it.id !in added } }) "All" else "Recent") }
     var selected by rememberSaveable(stateSaver = listSaver(save = { it }, restore = { it.toList() })) { mutableStateOf(emptyList<Long>()) }
     var creating by remember { mutableStateOf(false) }
     var customName by rememberSaveable { mutableStateOf("") }
@@ -38,33 +37,53 @@ fun ExercisePicker(exercises: List<Exercise>, added: Set<Long>, recent: List<Str
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val appearance = LocalAppearance.current
-    val available = exercises.filter { it.id !in added }
-    fun keys(exercise:Exercise)=listOf(exercise.nameKey)+aliases.filter{it.exerciseId==exercise.id}.map{it.nameKey}
-    fun favourite(exercise:Exercise)=keys(exercise).any{it in appearance.favourites}
-    val q=query.trim()
-    fun score(exercise:Exercise)= (keys(exercise)+exercise.name+categories[exercise.nameKey].orEmpty()).mapNotNull{fuzzyMatchScore(q,it)}.maxOrNull()
-    val filtered = available.filter { exercise ->
-        (q.isBlank() || score(exercise)!=null) && when(filter) {
-            "Recent" -> exercise.nameKey in recent
-            "Favourites" -> favourite(exercise)
-            else -> true
+    val available = remember(exercises, added) { exercises.filter { it.id !in added } }
+    val discovery = remember(exercises, aliases, categories) { ExerciseDiscovery(exercises, aliases, categories) }
+    val pullSuggestions = remember(discovery, exercises, added, recent, workoutTitle) {
+        if (workoutTitle != null) discovery.pullSuggestions(exercises, added, recent) else emptyList()
+    }
+    var filter by rememberSaveable {
+        mutableStateOf(when {
+            pullSuggestions.isNotEmpty() && (workoutTitle?.let(::isPullWorkout) == true || discovery.hasPullContext(added)) -> "Pull day"
+            singleSelection || available.none { it.nameKey in recent } -> "All"
+            else -> "Recent"
+        })
+    }
+    val aliasesById = remember(aliases) { aliases.groupBy { it.exerciseId } }
+    fun keys(exercise: Exercise) = listOf(exercise.nameKey) + aliasesById[exercise.id].orEmpty().map { it.nameKey }
+    fun favourite(exercise: Exercise) = keys(exercise).any { it in appearance.favourites }
+    val q = query.trim()
+    val filtered = when {
+        q.isNotBlank() -> remember(available, discovery, q) {
+            available.mapNotNull { exercise -> discovery.score(q, exercise)?.let { exercise to it } }
+                .sortedWith(compareByDescending<Pair<Exercise, Double>> { it.second }.thenBy { it.first.nameKey })
+                .map { it.first }
         }
-    }.let { values->if(q.isNotBlank())values.sortedWith(compareByDescending<Exercise>{score(it)}.thenBy{it.nameKey}) else if(filter=="Recent")values.sortedBy{recent.indexOf(it.nameKey)} else values }
+        filter == "Pull day" -> pullSuggestions
+        filter == "Recent" -> available.filter { it.nameKey in recent }.sortedBy { recent.indexOf(it.nameKey) }
+        filter == "Favourites" -> available.filter(::favourite)
+        else -> available
+    }
     Column(Modifier.fillMaxSize()) {
         NotebookBar(title ?: if (singleSelection) "Resolve exercise" else "Add exercise", onCancel)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!keyboardOpen) description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            OutlinedTextField(query, { query = it.take(100); if (it.isNotBlank()) filter = "All" }, placeholder = { Text("Search exercises") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+            OutlinedTextField(query, { query = it.take(100); if (it.isNotBlank()) filter = "All" }, placeholder = { Text("Search exercise or body part") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
                 singleLine = true, modifier = Modifier.fillMaxWidth().testTag("exercise-search"), shape = MaterialTheme.shapes.small)
             if (!keyboardOpen) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Recent", "Favourites", "All").forEach { choice -> FilterChip(selected = filter == choice, onClick = { filter = choice }, label = { Text(choice) }) }
+                (if (workoutTitle != null) listOf("Recent", "Pull day", "Favourites", "All") else listOf("Recent", "Favourites", "All")).forEach { choice ->
+                    FilterChip(selected = filter == choice, onClick = { query = ""; filter = choice }, label = { Text(choice) })
+                }
             }
         }
         HorizontalDivider()
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
+            if (filter == "Pull day" && q.isBlank() && filtered.isNotEmpty()) item {
+                Text("Suggested for pull day", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge)
+            }
             if (filtered.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (query.isNotBlank()) "No matching exercises" else if (filter == "Favourites") "No favourites yet" else if (filter == "Recent") "No recent exercises to add" else "All exercises are already added", style = MaterialTheme.typography.titleMedium)
+                    Text(if (query.isNotBlank()) "No matching exercises" else if (filter == "Favourites") "No favourites yet" else if (filter == "Recent") "No recent exercises to add" else if (filter == "Pull day") "No more pull suggestions" else "All exercises are already added", style = MaterialTheme.typography.titleMedium)
                     Text(if (filter == "Favourites") "Tap a star in All to keep an exercise here." else "Try All, change your search, or create a custom exercise.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -77,7 +96,7 @@ fun ExercisePicker(exercises: List<Exercise>, added: Set<Long>, recent: List<Str
                     Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainer) { Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { ExerciseSymbol() } }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text(exercise.name, style = MaterialTheme.typography.titleSmall)
-                        categories[exercise.nameKey]?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        discovery.category(exercise).takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     IconButton(onClick = { appearance.setFavourite(keys(exercise),exercise.nameKey,!favourite(exercise)) }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.Star, (if (favourite(exercise)) "Unfavourite " else "Favourite ") + exercise.name,
