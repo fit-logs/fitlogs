@@ -193,15 +193,21 @@ fun FitNotesApp(model: FitNotesViewModel) {
                 val logExercise = logSession?.exercises?.firstOrNull { it.key == exerciseKey }
                 val addingWorkout = editingSessions.firstOrNull { it.key == addingTo }?.local
                 if (addingWorkout != null) {
-                    val recent = sessions.flatMap { it.exercises }.map { it.name.lowercase(Locale.ROOT) }.distinct()
-                    val categories = sessions.flatMap { it.exercises }.filter { it.category.isNotBlank() }.groupBy { it.name.lowercase(Locale.ROOT) }
-                        .mapNotNull { (name, values) -> values.map { it.category }.distinct().singleOrNull()?.let { name to it } }.toMap()
+                    val recent = remember(sessions) {
+                        sessions.filter { it.completed }.sortedByDescending { it.date }.flatMap { it.exercises }
+                            .map { it.name.lowercase(Locale.ROOT) }.distinct()
+                    }
+                    val categories = remember(sessions) {
+                        sessions.flatMap { it.exercises }.filter { it.category.isNotBlank() }.groupBy { it.name.lowercase(Locale.ROOT) }
+                            .mapNotNull { (name, values) -> values.map { it.category }.distinct().singleOrNull()?.let { name to it } }.toMap()
+                    }
                     ExercisePicker(data.exercises, addingWorkout.entries.map { it.exercise.id }.toSet(), recent, categories, busy, { addingTo = null },
                         { ids -> model.addExercisesAndOpen(addingWorkout.workout.id, ids) { entry ->
                             addingTo = null
                             if (entry != null) { loggerKey = "local:${addingWorkout.workout.id}"; exerciseKey = "entry:$entry" }
                         } },
-                        { name -> model.createExercise(addingWorkout.workout.id, name) { addingTo = null } }, aliases=data.exerciseAliases)
+                        { name -> model.createExercise(addingWorkout.workout.id, name) { addingTo = null } }, aliases = data.exerciseAliases,
+                        workoutTitle = addingWorkout.workout.title.takeIf { addingWorkout.workout.activityType == "strength" })
                 } else if (logSession != null && logExercise != null) holder.SaveableStateProvider("logger:$restoreRevision:${logSession.key}:${logExercise.key}") {
                     ExerciseLogger(logSession, logExercise, sessions, data, model, busy, !logSession.completed || editableKey == logSession.key,
                         onBack = { loggerKey = null; exerciseKey = null }, onSwitch = { exerciseKey = it }, onAdd = { addingTo = logSession.key },
