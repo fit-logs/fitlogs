@@ -136,7 +136,8 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
                         val index=planned.ordered.indexOf(target)
                         val result=rows.firstOrNull{it.local?.targetId==target.id}
                         if(result!=null) LoggerResultRow(result,index+1,editable,!busy,result.key in savingKeys,
-                            onEdit={selectedSet=result},onDelete={deletingSet=result})
+                            onEdit={selectedSet=result},onDelete={deletingSet=result},
+                            onUncheck=if(editable && !session.completed && !result.cardio && result.local!=null) ({ model.deleteSet(result.local.id) }) else null)
                         else PendingSetRow(target,index+1,currentId==target.id,focusId==target.id,busy,!editable,
                             onSelect={currentId=target.id},onSkip={model.skipTarget(target.id,!target.skipped)},onApply={value->model.applyRemainingWeight(exercise.entryId!!,value)},onComplete={weight,reps->
                                 model.completeLoggerTarget(session.key,exercise.key,target,weight,reps) {
@@ -152,7 +153,8 @@ fun ExerciseLogger(session:NotebookSession,exercise:NotebookExercise,all:List<No
                     val recorded=if(targets==null) rows else rows.filter{it.local?.targetId==null}
                     items(recorded,key={it.key}) { set ->
                         LoggerResultRow(set,(targets?.ordered?.size ?: 0)+recorded.indexOf(set)+1,editable,!busy,set.key in savingKeys,
-                            onEdit={selectedSet=set},onDelete={deletingSet=set})
+                            onEdit={selectedSet=set},onDelete={deletingSet=set},
+                            onUncheck=if(editable && !session.completed && !set.cardio && set.local!=null) ({ model.deleteSet(set.local.id) }) else null)
                         HorizontalDivider()
                     }
                     if(editable)item(key="set-entry") {
@@ -213,15 +215,16 @@ private fun QuickSetEntry(exercise:NotebookExercise,session:NotebookSession,mode
             OutlinedTextField(reps,{repsDraft=it},singleLine=true,enabled=!busy,label={Text("Reps")},
                 keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number,imeAction=ImeAction.Done),
                 keyboardActions=KeyboardActions(onDone={complete()}),modifier=Modifier.weight(1f).testTag("quick-reps"))
+            Checkbox(checked=false,onCheckedChange={if(it) complete()},enabled=!busy&&!saving&&valid,
+                modifier=Modifier.size(48.dp).align(Alignment.CenterVertically).testTag("quick-complete").semantics { contentDescription="Complete set" })
         }
-        Button(onClick={complete()},enabled=!busy&&!saving&&valid,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("quick-complete")){Text("Complete set")}
         TextButton(onClick={options(weight,reps)},enabled=!busy&&!saving,modifier=Modifier.heightIn(min=48.dp)){Text("Set options")}
     }
 }
 
 @Composable
 private fun LoggerResultRow(set:NotebookSet,number:Int,editable:Boolean,enabled:Boolean,saving:Boolean,
-    onEdit:()->Unit,onDelete:()->Unit) {
+    onEdit:()->Unit,onDelete:()->Unit,onUncheck:(()->Unit)?=null) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=56.dp).testTag("saved-set:${set.key}").then(if(editable && !saving)Modifier.clickable(enabled=enabled,onClick=onEdit) else Modifier),
@@ -232,6 +235,9 @@ private fun LoggerResultRow(set:NotebookSet,number:Int,editable:Boolean,enabled:
         }
         if (saving) Box(Modifier.size(48.dp).semantics { contentDescription="Saving set $number" },contentAlignment=Alignment.Center) {
             CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+        } else if (onUncheck != null) {
+            Checkbox(checked=true,onCheckedChange={if(!it) onUncheck()},enabled=enabled,
+                modifier=Modifier.size(48.dp).testTag("uncheck-set:${set.key}").semantics { contentDescription="Uncheck set $number" })
         } else if (editable) Box {
             IconButton(onClick={menu=true},enabled=enabled,modifier=Modifier.size(48.dp)) {
                 Icon(Icons.Filled.MoreVert,"Set $number actions")

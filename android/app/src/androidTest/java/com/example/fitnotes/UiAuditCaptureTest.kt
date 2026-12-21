@@ -118,7 +118,7 @@ class UiAuditCaptureTest {
         ui.onNodeWithText("Add 1 exercise",substring=false).performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithTag("quick-set-entry").fetchSemanticsNodes().isNotEmpty() }
     }
-    @Test fun editAppearsWhileDatabaseIsBusyAndRowMenuDeletesWithUndo() = runBlocking {
+    @Test fun editAppearsWhileDatabaseIsBusyAndCheckboxUnchecksWithUndo() = runBlocking {
         restore(true)
         openLogger()
         ui.onNodeWithTag("quick-weight").performTextReplacement("60")
@@ -147,9 +147,7 @@ class UiAuditCaptureTest {
         ui.waitUntil(15000) { model.loggerPreviews.value.isEmpty() }
         Assert.assertEquals(11, db.dao().set(set.id)?.reps)
 
-        ui.onNodeWithContentDescription("Set 1 actions").performClick()
-        ui.onNodeWithText("Delete set").performClick()
-        ui.onNodeWithText("Delete").performClick()
+        ui.onNodeWithTag("uncheck-set:set:${set.id}").assertIsOn().performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() && !model.busy.value }
         Assert.assertNull(db.dao().set(set.id))
         ui.onNodeWithText("Undo").performClick()

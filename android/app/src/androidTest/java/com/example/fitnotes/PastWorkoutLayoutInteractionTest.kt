@@ -68,6 +68,7 @@ class PastWorkoutLayoutInteractionTest {
     }
 
     @Test fun longTitlesKeepPastWorkoutActionsAndSetEntryVisible() {
+        ui.onNodeWithTag("train-screen").performScrollToNode(hasTestTag("toggle-past-drafts")); ui.onNodeWithTag("toggle-past-drafts").performClick()
         ui.onNodeWithTag("train-screen").performScrollToNode(hasText("Continue entry", substring = false))
         ui.onNodeWithText("Continue entry", substring = false).performClick()
         ui.onNodeWithText("Save past workout", substring = false).assertIsDisplayed().assertIsEnabled()

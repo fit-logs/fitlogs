@@ -82,7 +82,15 @@ class WorkoutLifecycleRepository(private val db: FitDatabase, private val now: (
         }
         w.id
     }
-    suspend fun acknowledge(id: Long) = db.withTransaction { db.dao().workout(id)?.let { db.dao().updateWorkout(it.copy(autoFinishAcknowledged = true)) } }
+    /** Acknowledge the displayed backlog in one transaction, not one banner at a time.
+     * Do not change timing, drafts, or performed sets. Newly created notices remain visible. */
+    suspend fun acknowledge(ids: Collection<Long>) = db.withTransaction {
+        ids.distinct().forEach { id ->
+            db.dao().workout(id)?.takeIf { it.autoFinishedAt != null && !it.autoFinishAcknowledged }
+                ?.let { db.dao().updateWorkout(it.copy(autoFinishAcknowledged = true)) }
+        }
+    }
+    suspend fun acknowledge(id: Long) = acknowledge(listOf(id))
     suspend fun allowLongWorkout(id: Long) = db.withTransaction {
         val w = requireNotNull(db.dao().workout(id)); require(db.dao().active()?.id == id) { "Resume this workout first." }
         db.dao().updateWorkout(w.copy(staleSuppressedUntil = now() + STALE_MAX_MILLIS, lastActionAt = now()))

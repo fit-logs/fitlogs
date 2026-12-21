@@ -52,6 +52,24 @@ class WorkoutLifecycleTest {
         val backup = repo().backup(); assertEquals(backup, BackupCodec.decode(BackupCodec.encode(backup)))
         repo().restore(backup); assertNull(lifecycle().reconcile()); assertEquals(w, db.dao().workout(id))
     }
+    @Test fun dismissBacklogAcknowledgesOnlySelectedNoticesWithoutChangingWorkoutOrDraft() = runBlocking {
+        val first = seed(actualAt = old + 3600000)
+        lifecycle().reconcile()
+        val draftId = db.dao().insertWorkout(Workout(startedAt = old, notes = "Keep draft"))
+        lifecycle().reconcile()
+        val pendingId = db.dao().insertWorkout(Workout(startedAt = old, notes = "Later notice"))
+        lifecycle().reconcile()
+        val before = db.dao().workouts().associateBy { it.id }
+        val sets = db.dao().sets()
+        lifecycle().acknowledge(listOf(first, draftId, first))
+        assertEquals(before[first]!!.copy(autoFinishAcknowledged = true), db.dao().workout(first))
+        assertEquals(before[draftId]!!.copy(autoFinishAcknowledged = true), db.dao().workout(draftId))
+        assertEquals(before[pendingId], db.dao().workout(pendingId))
+        assertEquals(sets, db.dao().sets())
+        lifecycle().acknowledge(listOf(first, draftId))
+        assertEquals(sets, db.dao().sets())
+        assertTrue(db.dao().workout(draftId)!!.historicalDraft)
+    }
     @Test fun recentSavedActionPreventsIdleTimeoutButHardLimitRespectsRecordedFacts() = runBlocking {
         val start = now - 3 * 3600000; val id = seed(start, now - 30 * 60000)
         assertNull(lifecycle().reconcile()); assertEquals(id, db.dao().active()!!.id)

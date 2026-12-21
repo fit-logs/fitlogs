@@ -118,12 +118,36 @@ class WorkoutLifecycleInteractionTest {
         ui.onNodeWithTag("workout-overview").assertExists(); capture("past-workout-saved")
         File(i.targetContext.filesDir, "past-workout-restart.json").writeText(runBlocking { BackupCodec.encode(WorkoutRepository(db).backup()) })
     }
+    @Test fun dismissClearsMultipleNoticesWhileKeepingActiveWorkoutAndDrafts() {
+        val now = System.currentTimeMillis()
+        val backup = Backup(exercises = listOf(Exercise(1, "Synthetic press", "synthetic press")),
+            workouts = listOf(
+                Workout(10, old, old+3600000, finished=true, autoFinishedAt=old+3600000, autoFinishAcknowledged=false),
+                Workout(11, old, finished=true, historicalDraft=true, autoFinishedAt=old+7200000, autoFinishAcknowledged=false),
+                Workout(20, now, title="Active gym")),
+            entries = listOf(WorkoutExercise(1,10,1,0),WorkoutExercise(2,20,1,0)),
+            sets = listOf(WorkoutSet(1,1,40.0,8,0),WorkoutSet(2,2,30.0,8,0)))
+        restore(backup) { model.data.value.active?.workout?.id == 20L && model.pastDrafts.value.size == 1 }
+        ui.onNodeWithTag("resume-workout").assertIsDisplayed()
+        ui.onNodeWithTag("train-screen").performScrollToNode(hasTestTag("dismiss-auto-finish"))
+        ui.onNodeWithTag("dismiss-auto-finish").performClick()
+        ui.waitUntil(15000) { !model.busy.value && runBlocking {
+            db.dao().workout(10)?.autoFinishAcknowledged == true && db.dao().workout(11)?.autoFinishAcknowledged == true
+        } }
+        ui.waitUntil(15000) { ui.onAllNodesWithTag("auto-finish-notice").fetchSemanticsNodes().isEmpty() }
+        assertEquals(backup.sets, runBlocking { db.dao().sets() })
+        assertTrue(runBlocking { db.dao().workout(11)!!.historicalDraft })
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithTag("auto-finish-notice").assertDoesNotExist()
+        ui.onNodeWithTag("resume-workout").assertExists()
+    }
     @Test fun abandonedEmptySessionStaysADraftUntilTheUserDiscardsIt() {
         val backup = Backup(exercises = listOf(Exercise(1, "Synthetic press", "synthetic press")), workouts = listOf(Workout(16, old, notes = "Keep empty note")),
             entries = listOf(WorkoutExercise(1, 16, 1, 0)), sets = emptyList())
         restore(backup) { model.data.value.workouts.isEmpty() && model.pastDrafts.value.size == 1 }
         ui.onNodeWithText("Empty session kept as a draft", substring = false).assertIsDisplayed()
         assertTrue(runBlocking { db.dao().sets().isEmpty() }); assertNull(runBlocking { db.dao().active() })
+        ui.onNodeWithTag("train-screen").performScrollToNode(hasTestTag("toggle-past-drafts")); ui.onNodeWithTag("toggle-past-drafts").performClick()
         ui.onNodeWithTag("train-screen").performScrollToNode(hasText("Discard draft", substring = false))
         ui.onNodeWithText("Discard draft", substring = false).performClick(); ui.onNodeWithText("Discard", substring = false).performClick()
         ui.waitUntil(15000) { !model.busy.value && model.pastDrafts.value.isEmpty() }

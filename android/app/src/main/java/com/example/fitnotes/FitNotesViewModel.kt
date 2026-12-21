@@ -734,7 +734,7 @@ class FitNotesViewModel(application: Application) : AndroidViewModel(application
         workoutTimeError.value = null; workoutLifecycle.resume(id)
     }
     fun allowLongWorkout(id: Long) = change("Stale checks paused for six hours.") { workoutLifecycle.allowLongWorkout(id) }
-    fun acknowledgeAutoFinish(id: Long) = change(null) { workoutLifecycle.acknowledge(id) }
+    fun acknowledgeAutoFinish(ids: List<Long>) = change(null) { workoutLifecycle.acknowledge(ids) }
 
     val stravaExportText = MutableStateFlow("")
     val stravaExportHeaders = MutableStateFlow<List<String>>(emptyList())
